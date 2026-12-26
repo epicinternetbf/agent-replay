@@ -192,7 +192,8 @@ class TestDbPath:
         monkeypatch.delenv("AGENTREPLAY_TRACE_DB", raising=False)
         monkeypatch.chdir(tmp_path)
         default_store = TraceStore()
-        assert default_store.db_path == "data/traces.db"
+        # Path separators differ by platform (data\traces.db on Windows).
+        assert Path(default_store.db_path).parts == ("data", "traces.db")
         assert (tmp_path / "data" / "traces.db").exists()
 
     def test_parent_directory_auto_created(self, tmp_path):
@@ -585,7 +586,9 @@ class TestCanonicalStrictness:
             store.append_event(run_id, 0, "llm_call", {}, latency_ms=float("inf"))
 
     def test_tilde_db_path_expands(self, tmp_path, monkeypatch):
+        # expanduser reads HOME on POSIX, USERPROFILE on Windows.
         monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
         store = TraceStore("~/traces.db")
         run_id = store.create_run("agent")
         assert store.get_run(run_id) is not None
