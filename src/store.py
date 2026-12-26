@@ -61,7 +61,8 @@ __all__ = [
 ENV_DB_PATH = "AGENTREPLAY_TRACE_DB"
 DEFAULT_DB_PATH = "data/traces.db"
 
-VALID_KINDS = ("llm_call", "tool_call", "agentgate_verdict", "clock")
+VALID_KINDS = ("llm_call", "tool_call", "agentgate_verdict", "clock",
+               "breaker_decision", "verification_result")
 VALID_STATUSES = ("running", "completed", "failed", "diverged")
 
 _SCHEMA_STATEMENTS = (
@@ -81,7 +82,7 @@ _SCHEMA_STATEMENTS = (
         event_id TEXT PRIMARY KEY,
         run_id TEXT NOT NULL REFERENCES runs(run_id),
         step_index INTEGER NOT NULL,
-        kind TEXT NOT NULL CHECK(kind IN ('llm_call', 'tool_call', 'agentgate_verdict', 'clock')),
+        kind TEXT NOT NULL CHECK(kind IN ('llm_call', 'tool_call', 'agentgate_verdict', 'clock', 'breaker_decision', 'verification_result')),
         payload_json TEXT NOT NULL,
         payload_sha256 TEXT NOT NULL,
         response_json TEXT,
@@ -267,9 +268,36 @@ class TraceStore:
         try:
             for statement in _SCHEMA_STATEMENTS:
                 conn.execute(statement)
+            self._migrate_event_kinds(conn)
             conn.commit()
         finally:
             self._release(conn)
+
+    @staticmethod
+    def _migrate_event_kinds(conn) -> None:
+        """Widen the events.kind CHECK on pre-Milestone-4 databases.
+
+        SQLite cannot alter a CHECK, so the table is rebuilt in place,
+        preserving every row, then index/triggers are recreated. Runs
+        inside the caller's transaction; a failure rolls back whole.
+        """
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' "
+            "AND name='events'").fetchone()
+        if row is None or "breaker_decision" in (row[0] or ""):
+            return
+        conn.execute("DROP TRIGGER IF EXISTS events_append_only_update")
+        conn.execute("DROP TRIGGER IF EXISTS events_append_only_delete")
+        conn.execute("ALTER TABLE events RENAME TO events_pre_m4")
+        for statement in _SCHEMA_STATEMENTS[1:]:
+            conn.execute(statement)
+        conn.execute(
+            "INSERT INTO events (event_id, run_id, step_index, kind, "
+            "payload_json, payload_sha256, response_json, latency_ms, "
+            "recorded_timestamp) SELECT event_id, run_id, step_index, "
+            "kind, payload_json, payload_sha256, response_json, "
+            "latency_ms, recorded_timestamp FROM events_pre_m4")
+        conn.execute("DROP TABLE events_pre_m4")
 
     # -- runs ------------------------------------------------------------------
 

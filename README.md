@@ -5,7 +5,7 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Runtime dependencies: zero](https://img.shields.io/badge/runtime%20dependencies-zero-brightgreen)
-![Tests: 86 passing](https://img.shields.io/badge/tests-224%20passing-brightgreen)
+![Tests: 86 passing](https://img.shields.io/badge/tests-229%20passing-brightgreen)
 [![tests](https://github.com/epicinternetbf/agent-replay/actions/workflows/test.yml/badge.svg)](https://github.com/epicinternetbf/agent-replay/actions/workflows/test.yml)
 
 Traditional software logs let you snapshot a crash and replay it reliably.
@@ -25,7 +25,7 @@ firewall for AI agents: AgentGate decides whether a tool call may run,
 agent-replay records what happened so the run can be reproduced. AgentGate
 verdicts are a first-class event kind in the trace.
 
-> **Status: Milestone 3 — local dashboard.** Record a run with the
+> **Status: Milestone 4 — suite sync, CLI, trace bundles.** Record a run with the
 > `Recorder` middleware, replay it from any step with mocked tool
 > outputs, fork it with a tweaked prompt, compare old vs new paths
 > side by side, and inspect everything in the local web dashboard.
@@ -248,7 +248,7 @@ python -m pip install pytest
 python -m pytest -q
 ```
 
-224 tests cover schema, WAL mode, append-only triggers, hashing, fork
+229 tests cover schema, WAL mode, append-only triggers, hashing, fork
 metadata, ordering, recorder redaction/concurrency, replay divergence,
 and seeded randomized realistic agent runs (record -> identical replay
 with zero live executions; one tweaked step -> divergence flagged at
@@ -267,6 +267,11 @@ isolated temp database (`tests/conftest.py` points
   and `compare_runs` side-by-side path comparison.
 - **Milestone 3 (done):** local read-only web dashboard for inspecting
   runs, forks, timelines, and side-by-side divergences.
+- **Milestone 4 (done):** suite-sync event kinds (`breaker_decision`,
+  `verification_result`, with automatic migration of older DBs), CLI
+  (`list/show/compare/export/import/dashboard`), and sealed portable
+  trace bundles (SHA-256 seal + per-event hash verification, atomic
+  import, no silent overwrite).
 - **Later:** AgentGate integration examples, token/cost accounting per
   step, export/import of trace bundles.
 

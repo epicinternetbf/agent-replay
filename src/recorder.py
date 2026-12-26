@@ -418,6 +418,26 @@ class Recorder:
             self._release_step()
         return verdict
 
+    def _suite_event(self, kind: str, payload: dict, value_or_callable):
+        if callable(value_or_callable):
+            return self._wrap(kind, payload, value_or_callable)
+        step = self._claim_step()
+        try:
+            self._record(step, kind, payload, value_or_callable, None)
+        finally:
+            self._release_step()
+        return value_or_callable
+
+    def breaker_decision(self, payload: dict, decision_or_callable=None):
+        """Record/replay a circuit-breaker decision (suite sync kind)."""
+        return self._suite_event("breaker_decision", payload,
+                                 decision_or_callable)
+
+    def verification_result(self, payload: dict, result_or_callable=None):
+        """Record/replay a goal-verification result (suite sync kind)."""
+        return self._suite_event("verification_result", payload,
+                                 result_or_callable)
+
     def clock(self) -> datetime:
         """Record and return the current UTC time.
 

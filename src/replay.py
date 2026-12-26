@@ -443,6 +443,23 @@ class ReplayToolClient:
                 "agentgate_verdict", payload, lambda: verdict)
         return self._step_call("agentgate_verdict", payload, None)
 
+    def _suite_event(self, kind: str, payload: dict, value_or_callable):
+        if callable(value_or_callable):
+            return self._step_call(kind, payload, value_or_callable)
+        if value_or_callable is not None:
+            return self._step_call(kind, payload, lambda: value_or_callable)
+        return self._step_call(kind, payload, None)
+
+    def breaker_decision(self, payload: dict, decision_or_callable=None):
+        """Record/replay a circuit-breaker decision (suite sync kind)."""
+        return self._suite_event("breaker_decision", payload,
+                                 decision_or_callable)
+
+    def verification_result(self, payload: dict, result_or_callable=None):
+        """Record/replay a goal-verification result (suite sync kind)."""
+        return self._suite_event("verification_result", payload,
+                                 result_or_callable)
+
     def clock(self) -> datetime:
         """Return the recorded time for this step (virtual clock).
 
