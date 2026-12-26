@@ -673,6 +673,9 @@ class TestFinishedRunLocking:
     def test_db_file_owner_only(self, store, trace_db_path):
         import os
         import stat
+        if os.name == "nt":
+            pytest.skip("POSIX modes do not apply on Windows; "
+                        "the DB inherits the folder ACL")
         mode = stat.S_IMODE(os.stat(trace_db_path).st_mode)
         assert mode & 0o077 == 0
 
