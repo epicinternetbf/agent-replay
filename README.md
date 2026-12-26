@@ -25,7 +25,7 @@ firewall for AI agents: AgentGate decides whether a tool call may run,
 agent-replay records what happened so the run can be reproduced. AgentGate
 verdicts are a first-class event kind in the trace.
 
-> **Status: v1.0 — Milestones 1–5 complete.**
+> **Status: v1.1 — Milestones 1–7 complete.**
 
 ![agent-replay demo: record, identical replay with zero live calls, fork with divergence](demo/demo.gif)
 
@@ -35,6 +35,18 @@ tweaked prompt and watch the divergence flagged at the exact step.* Record a run
 > `Recorder` middleware, replay it from any step with mocked tool
 > outputs, fork it with a tweaked prompt, compare old vs new paths
 > side by side, and inspect everything in the local web dashboard.
+
+## Table of contents
+
+- [Why](#why) · [How it works](#how-it-works) · [Quick start](#quick-start)
+- [Record and replay](#record-and-replay-milestone-2) ·
+  [Dashboard](#dashboard-milestone-3) ·
+  [CLI and trace bundles](#cli-and-trace-bundles-milestone-4)
+- [AgentGate integration and cost accounting](#agentgate-integration-and-cost-accounting-milestones-6-7)
+- [API](#api) · [Tests](#tests) · [Roadmap](#roadmap) ·
+  [Known limitations](#known-limitations) ·
+  [Raising issues](#raising-issues) · [Contributing](#contributing) ·
+  [License](#license)
 
 ## Why
 
@@ -251,6 +263,35 @@ body. Import verifies the seal and every event's payload hash before
 writing anything, prechecks ID conflicts so a bundle never
 half-imports, and export refuses to overwrite an existing file without
 `--force`. Bundles contain trace payloads — treat them as sensitive.
+
+## AgentGate integration and cost accounting (Milestones 6-7)
+
+```bash
+python examples/agentgate_integration.py   # offline policy stand-in
+AGENTGATE_URL=http://127.0.0.1:8000 AGENTGATE_TOKEN=... \
+  python examples/agentgate_integration.py # live AgentGate /evaluate
+python -m src.cli cost RUN_ID --price-prompt 0.01 --price-completion 0.03
+```
+
+The example records every AgentGate verdict, executes only `ALLOW`
+calls, and replays the run with zero live policy/tool executions.
+Cost accounting reads token usage from recorded LLM responses;
+prices are caller-supplied so they never go stale in code. The
+canonical import package is `agent_replay` (`src/` is a compatibility
+shim): `from agent_replay import TraceStore, Recorder`.
+
+## The agent suite
+
+agent-replay is one of four synced, zero-cost, local-first projects
+for safe AI agents, sharing `run_id`/`agent_id` and a common event
+envelope (`breaker_decision` and `verification_result` kinds are
+reserved for Projects 3/4):
+
+1. **agent-replay** (this repo) — deterministic replay debugger.
+2. [AgentGate](https://github.com/epicinternetbf/agentgate) —
+   Policy-as-Code firewall.
+3. Runaway Token & Retry Circuit Breaker — planned.
+4. Verifiable Goal-Completion Harness with Auto-Rollback — planned.
 
 ## API
 
