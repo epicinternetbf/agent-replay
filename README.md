@@ -5,7 +5,7 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Runtime dependencies: zero](https://img.shields.io/badge/runtime%20dependencies-zero-brightgreen)
-![Tests: 229 passing](https://img.shields.io/badge/tests-229%20passing-brightgreen)
+![Tests: 229 passing](https://img.shields.io/badge/tests-232%20passing-brightgreen)
 [![tests](https://github.com/epicinternetbf/agent-replay/actions/workflows/test.yml/badge.svg)](https://github.com/epicinternetbf/agent-replay/actions/workflows/test.yml)
 
 Traditional software logs let you snapshot a crash and replay it reliably.
@@ -243,6 +243,7 @@ python -m src.cli export RUN_ID bundle.json --children
 python -m src.cli --db other.db import bundle.json          # verified first
 python -m src.cli --db other.db import bundle.json --remap  # import as copies
 python -m src.cli dashboard --demo
+python -m src.cli cost RUN_ID --price-prompt 0.01 --price-completion 0.03
 ```
 
 A bundle is a single JSON file sealed with SHA-256 over its canonical
@@ -282,7 +283,7 @@ python -m pip install pytest
 python -m pytest -q
 ```
 
-229 tests cover schema, WAL mode, append-only triggers, hashing, fork
+232 tests cover schema, WAL mode, append-only triggers, hashing, fork
 metadata, ordering, recorder redaction/concurrency, replay divergence,
 and seeded randomized realistic agent runs (record -> identical replay
 with zero live executions; one tweaked step -> divergence flagged at
@@ -308,8 +309,14 @@ isolated temp database (`tests/conftest.py` points
   import, no silent overwrite).
 - **Milestone 5 (done):** v1.0 release readiness — professional README
   with verified tutorials, CHANGELOG, CONTRIBUTING, issue templates.
-- **Later:** AgentGate integration examples, token/cost accounting per
-  step, package rename `src` -> `agent_replay`.
+- **Milestone 6 (done):** AgentGate integration example
+  (`examples/agentgate_integration.py`, offline + live `/evaluate`)
+  and token/cost accounting (`src/cost.py`, CLI `cost` command;
+  caller-supplied prices, usage read from recorded responses).
+- **Milestone 7 (done):** canonical package renamed `src` ->
+  `agent_replay` (installable without colliding with other projects'
+  `src` packages); `src/` remains as a compatibility shim.
+- **Later:** nothing planned — suite projects 3/4 build on this.
 
 ## Known limitations
 

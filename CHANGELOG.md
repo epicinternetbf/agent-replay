@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0 — 2026-12-27
+- Milestone 6: AgentGate integration example + token/cost accounting.
+- Milestone 7: canonical package `agent_replay` (`src` compat shim).
+
 ## 1.0.0 — 2026-12-26
 - Milestone 5: release readiness (README tutorials verified against the
   code, CONTRIBUTING, issue templates).

@@ -155,7 +155,7 @@ class TestSchema:
         assert mode.lower() == "wal"
 
     def test_pragma_order_in_source(self):
-        source = (ROOT / "src" / "store.py").read_text(encoding="utf-8")
+        source = (ROOT / "agent_replay" / "store.py").read_text(encoding="utf-8")
         positions = [
             source.index("PRAGMA busy_timeout = 5000;"),
             source.index("PRAGMA journal_mode = WAL;"),
