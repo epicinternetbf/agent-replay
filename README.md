@@ -27,9 +27,9 @@ verdicts are a first-class event kind in the trace.
 
 > **Status: v1.0 — Milestones 1–5 complete.**
 
-![agent-replay demo: record, identical replay with zero live calls, fork with divergence](docs/demo.gif)
+![agent-replay demo: record, identical replay with zero live calls, fork with divergence](demo.gif)
 
-*10-second demo ([MP4](docs/demo.mp4)): record a run, replay it
+*10-second demo ([MP4](demo.mp4)): record a run, replay it
 identically with zero live LLM/tool executions, then fork it with a
 tweaked prompt and watch the divergence flagged at the exact step.* Record a run with the
 > `Recorder` middleware, replay it from any step with mocked tool
