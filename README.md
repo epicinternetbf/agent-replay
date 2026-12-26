@@ -5,7 +5,7 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Runtime dependencies: zero](https://img.shields.io/badge/runtime%20dependencies-zero-brightgreen)
-![Tests: 86 passing](https://img.shields.io/badge/tests-229%20passing-brightgreen)
+![Tests: 229 passing](https://img.shields.io/badge/tests-229%20passing-brightgreen)
 [![tests](https://github.com/epicinternetbf/agent-replay/actions/workflows/test.yml/badge.svg)](https://github.com/epicinternetbf/agent-replay/actions/workflows/test.yml)
 
 Traditional software logs let you snapshot a crash and replay it reliably.
@@ -25,7 +25,13 @@ firewall for AI agents: AgentGate decides whether a tool call may run,
 agent-replay records what happened so the run can be reproduced. AgentGate
 verdicts are a first-class event kind in the trace.
 
-> **Status: Milestone 4 — suite sync, CLI, trace bundles.** Record a run with the
+> **Status: v1.0 — Milestones 1–5 complete.**
+
+![agent-replay demo: record, identical replay with zero live calls, fork with divergence](docs/demo.gif)
+
+*10-second demo ([MP4](docs/demo.mp4)): record a run, replay it
+identically with zero live LLM/tool executions, then fork it with a
+tweaked prompt and watch the divergence flagged at the exact step.* Record a run with the
 > `Recorder` middleware, replay it from any step with mocked tool
 > outputs, fork it with a tweaked prompt, compare old vs new paths
 > side by side, and inspect everything in the local web dashboard.
@@ -52,8 +58,9 @@ store with two tables.
   metadata (`parent_run_id`, `fork_from_step`) so a time-travel replay is
   a child run that points at the exact step it diverged from.
 - **`events`** — one row per step, ordered by `step_index`, with
-  `kind` restricted to `llm_call`, `tool_call`, `agentgate_verdict`, or
-  `clock`. Each event stores the payload as canonical JSON, its SHA-256,
+  `kind` restricted to `llm_call`, `tool_call`, `agentgate_verdict`,
+  `clock`, `breaker_decision`, or `verification_result` (the last two
+  sync with the circuit-breaker and goal-harness projects in the suite). Each event stores the payload as canonical JSON, its SHA-256,
   the optional response, latency, and the `recorded_timestamp` — the
   clock the agent originally saw, so time-dependent prompts replay
   deterministically instead of against the wall clock.
@@ -130,6 +137,12 @@ from src.recorder import Recorder
 from src.replay import ReplayToolClient, compare_runs
 
 store = TraceStore()
+
+def call_my_llm(prompt):      # stand-in for your real LLM call
+    return {"text": f"plan for: {prompt}"}
+
+def run_sql(sql):             # stand-in for your real tool
+    return {"row_count": 2}
 
 def agent(client, prompt="Summarize the users table"):
     client.clock()                       # recorded; virtual in replay
@@ -213,10 +226,30 @@ so think first. JSON API: `/api/health`, `/api/runs`,
 | Variable | Default | Meaning |
 |---|---|---|
 | `AGENTREPLAY_TRACE_DB` | `data/traces.db` | Path to the SQLite trace database. The parent directory is created automatically. |
+| `AGENTREPLAY_DASHBOARD_PORT` | `8765` | Dashboard port (or `--port`). |
 
 > Trace databases contain full LLM/tool payloads. Treat the file as
 > sensitive: `data/` and `*.db*` are gitignored, and the database should
 > never be committed or shared. See [SECURITY.md](SECURITY.md).
+
+## CLI and trace bundles (Milestone 4)
+
+```bash
+python -m src.cli list --limit 20
+python -m src.cli show RUN_ID
+python -m src.cli compare RUN_A RUN_B
+python -m src.cli --json list            # machine-readable output
+python -m src.cli export RUN_ID bundle.json --children
+python -m src.cli --db other.db import bundle.json          # verified first
+python -m src.cli --db other.db import bundle.json --remap  # import as copies
+python -m src.cli dashboard --demo
+```
+
+A bundle is a single JSON file sealed with SHA-256 over its canonical
+body. Import verifies the seal and every event's payload hash before
+writing anything, prechecks ID conflicts so a bundle never
+half-imports, and export refuses to overwrite an existing file without
+`--force`. Bundles contain trace payloads — treat them as sensitive.
 
 ## API
 
@@ -231,7 +264,8 @@ event_id = store.append_event(run_id, step_index, kind, payload,
                               recorded_timestamp=None)
 store.finish_run(run_id, status="completed")   # running|completed|failed|diverged
 store.get_run(run_id)                     # dict | None
-store.list_runs(limit=50, agent_id=None)  # newest first
+store.list_runs(limit=50, agent_id=None, offset=0)  # newest first
+store.list_children(run_id)               # direct forks, newest first
 store.get_events(run_id)                  # step order; payload/response parsed to dicts
 store.get_event(run_id, step_index)       # dict | None
 hash_payload(payload)                     # canonical-JSON SHA-256 hex digest
@@ -272,8 +306,10 @@ isolated temp database (`tests/conftest.py` points
   (`list/show/compare/export/import/dashboard`), and sealed portable
   trace bundles (SHA-256 seal + per-event hash verification, atomic
   import, no silent overwrite).
+- **Milestone 5 (done):** v1.0 release readiness — professional README
+  with verified tutorials, CHANGELOG, CONTRIBUTING, issue templates.
 - **Later:** AgentGate integration examples, token/cost accounting per
-  step, export/import of trace bundles.
+  step, package rename `src` -> `agent_replay`.
 
 ## Known limitations
 
@@ -297,12 +333,21 @@ isolated temp database (`tests/conftest.py` points
   (`fail_open=False` for strict recording). Cost is roughly 0.75 ms
   per recorded/replayed step on a typical laptop.
 
+## Raising issues
+
+- **Bugs / feature requests:** open a GitHub issue using the templates —
+  include your Python version, OS, the exact command or code, and the
+  full error. Never paste a trace database or bundle; they contain
+  payloads. A minimal reproduction with fake payloads is ideal.
+- **Security problems:** do not open a public issue with exploit
+  details. Follow [SECURITY.md](SECURITY.md).
+
 ## Contributing
 
-Issues and pull requests are welcome. Please keep the core constraints:
-Python standard library only in `src/`, zero paid/external runtime
-dependencies, append-only events, parameterized SQL, and tests that never
-touch `data/traces.db`.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Core constraints: Python
+standard library only in `src/`, zero paid/external runtime
+dependencies, append-only events, parameterized SQL, and tests that
+never touch `data/traces.db`.
 
 ## License
 
