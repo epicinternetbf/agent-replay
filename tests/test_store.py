@@ -555,3 +555,92 @@ class TestRecordAndForkFlow:
             events[5]["payload_sha256"]
         store.finish_run(child, status="diverged")
         assert store.get_run(child)["status"] == "diverged"
+
+
+# ---------------------------------------------------------------------------
+# Audit hardening: canonical form must identify exactly one payload
+# ---------------------------------------------------------------------------
+
+class TestCanonicalStrictness:
+    def test_int_key_does_not_collide_with_string_key(self):
+        # {1: "a"} used to hash identically to {"1": "a"}, which would
+        # hide a real replay divergence. Now it is rejected outright.
+        with pytest.raises(TypeError):
+            hash_payload({1: "a"})
+        with pytest.raises(TypeError):
+            hash_payload({"args": {1: "a"}})
+        with pytest.raises(TypeError):
+            hash_payload({"args": [{2: "b"}]})
+
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+    def test_non_finite_floats_rejected(self, bad):
+        with pytest.raises(ValueError):
+            hash_payload({"temperature": bad})
+
+    def test_non_finite_latency_rejected(self, store, run_id):
+        # NaN latency used to be stored silently as NULL by SQLite.
+        with pytest.raises(ValueError):
+            store.append_event(run_id, 0, "llm_call", {}, latency_ms=float("nan"))
+        with pytest.raises(ValueError):
+            store.append_event(run_id, 0, "llm_call", {}, latency_ms=float("inf"))
+
+    def test_tilde_db_path_expands(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        store = TraceStore("~/traces.db")
+        run_id = store.create_run("agent")
+        assert store.get_run(run_id) is not None
+        assert (tmp_path / "traces.db").exists()
+
+    def test_memory_store_usable_from_another_thread(self):
+        import threading
+
+        store = TraceStore(":memory:")
+        run_id = store.create_run("agent")
+        errors = []
+
+        def append():
+            try:
+                store.append_event(run_id, 0, "clock", {"t": 1})
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        thread = threading.Thread(target=append)
+        thread.start()
+        thread.join()
+        assert errors == []
+        assert len(store.get_events(run_id)) == 1
+
+    def test_randomized_payloads_round_trip_and_hash_stably(self, store, run_id):
+        import random
+        import string
+
+        rng = random.Random(20261226)
+
+        def rand_value(depth=0):
+            choices = ["str", "int", "float", "bool", "none"]
+            if depth < 3:
+                choices += ["dict", "list"]
+            kind = rng.choice(choices)
+            if kind == "str":
+                return "".join(rng.choices(string.ascii_letters + " é✓", k=rng.randint(0, 12)))
+            if kind == "int":
+                return rng.randint(-10**6, 10**6)
+            if kind == "float":
+                return round(rng.uniform(-1000, 1000), rng.randint(0, 6))
+            if kind == "bool":
+                return rng.choice([True, False])
+            if kind == "none":
+                return None
+            if kind == "list":
+                return [rand_value(depth + 1) for _ in range(rng.randint(0, 4))]
+            return {
+                f"k{i}_{rng.randint(0, 999)}": rand_value(depth + 1)
+                for i in range(rng.randint(0, 4))
+            }
+
+        for step in range(50):
+            payload = {"step": step, "data": rand_value()}
+            store.append_event(run_id, step, "tool_call", payload)
+            event = store.get_event(run_id, step)
+            assert event["payload_json"] == payload
+            assert event["payload_sha256"] == hash_payload(payload)

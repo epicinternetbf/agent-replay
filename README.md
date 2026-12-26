@@ -5,7 +5,7 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Runtime dependencies: zero](https://img.shields.io/badge/runtime%20dependencies-zero-brightgreen)
-![Tests: 86 passing](https://img.shields.io/badge/tests-86%20passing-brightgreen)
+![Tests: 86 passing](https://img.shields.io/badge/tests-163%20passing-brightgreen)
 [![tests](https://github.com/epicinternetbf/agent-replay/actions/workflows/test.yml/badge.svg)](https://github.com/epicinternetbf/agent-replay/actions/workflows/test.yml)
 
 Traditional software logs let you snapshot a crash and replay it reliably.
@@ -25,10 +25,10 @@ firewall for AI agents: AgentGate decides whether a tool call may run,
 agent-replay records what happened so the run can be reproduced. AgentGate
 verdicts are a first-class event kind in the trace.
 
-> **Status: Milestone 1 — append-only trace store.** The recorder
-> middleware, replay engine, and dashboard are on the roadmap below. What
-> exists today is the foundation they all build on, and it is complete and
-> tested.
+> **Status: Milestone 2 — recorder + replay engine.** Record a run with
+> the `Recorder` middleware, replay it from any step with mocked tool
+> outputs, fork it with a tweaked prompt, and compare old vs new paths
+> side by side. The dashboard is next on the roadmap.
 
 ## Why
 
@@ -44,7 +44,7 @@ verdicts are a first-class event kind in the trace.
 
 ## How it works
 
-Milestone 1 is `src/store.py`: a SQLite **WAL-mode, append-only** trace
+The foundation is `src/store.py`: a SQLite **WAL-mode, append-only** trace
 store with two tables.
 
 - **`runs`** — one row per agent run: `agent_id`, status
@@ -115,6 +115,79 @@ child_id = store.create_run(
     agent_id="my-agent", parent_run_id=run_id, fork_from_step=1)
 ```
 
+
+## Record and replay (Milestone 2)
+
+`src/recorder.py` wraps the calls your agent already makes;
+`src/replay.py` re-runs the same agent code against the recording.
+The two clients have the same shape, so agent code doesn't change
+between live and replay:
+
+```python
+from src.store import TraceStore
+from src.recorder import Recorder
+from src.replay import ReplayToolClient, compare_runs
+
+store = TraceStore()
+
+def agent(client, prompt="Summarize the users table"):
+    client.clock()                       # recorded; virtual in replay
+    plan = client.llm_call({"model": "m", "prompt": prompt},
+                           lambda: call_my_llm(prompt))
+    client.agentgate_verdict(
+        {"tool": "run_sql", "args": {"sql": "SELECT * FROM users"}},
+        {"verdict": "ALLOW"})
+    rows = client.tool_call("run_sql", {"sql": "SELECT * FROM users"},
+                            lambda: run_sql("SELECT * FROM users"))
+    return rows
+
+# Live: every call is recorded with latency + timestamp.
+with Recorder(store, agent_id="my-agent") as rec:
+    agent(rec)
+
+# Replay: payload hashes match, so recorded responses are returned as
+# mocks and the live callables are never executed.
+client = ReplayToolClient(store, rec.run_id)
+with client:
+    agent(client)
+assert client.divergences == []          # identical replay
+
+# Time-travel: fork from step 1 with a tweaked prompt. The divergence
+# is flagged at exactly that step; later matching steps still mock.
+fork = ReplayToolClient(
+    store, rec.run_id, fork_from_step=1,
+    prompt_overrides={1: {"model": "m", "prompt": "Summarize ORDERS"}})
+with fork:
+    fork.llm_call({"model": "m", "prompt": "Summarize the users table"},
+                  lambda: call_my_llm("Summarize ORDERS"))
+    # ... continue the agent from the fork point ...
+print(fork.divergences)                  # step 1, payload_mismatch
+for row in compare_runs(store, rec.run_id, fork.run_id):
+    print(row["step_index"], row["match"],
+          row["original_kind"], "->", row["replay_kind"])
+```
+
+Replay rules:
+
+- Steps before `fork_from_step` are copied verbatim into the child run.
+- A step whose payload hash matches the original returns the recorded
+  response; the live callable is not executed (no repeated side effects).
+- A diverged step is recorded with expected vs actual payload/hash;
+  its response comes from `response_overrides`, `mock_tools`, the live
+  callable, or the recorded response as fallback (`strict=True` raises
+  instead of falling back).
+- `clock()` returns the originally recorded timestamp.
+- The child run finishes `completed` if identical, `diverged` if any
+  step differed, ended early, or ran past the original.
+- Secret-looking keys (`api_key`, `auth_token`, `password`, ...) are
+  redacted before storage by default; usage keys like `tokens` are not.
+
+Offline demo (no network, no keys):
+
+```bash
+python demo/demo_replay.py
+```
+
 ### Configuration
 
 | Variable | Default | Meaning |
@@ -155,8 +228,11 @@ python -m pip install pytest
 python -m pytest -q
 ```
 
-86 tests cover schema, WAL mode, append-only triggers, hashing, fork
-metadata, ordering, and error handling. Every test runs against an
+163 tests cover schema, WAL mode, append-only triggers, hashing, fork
+metadata, ordering, recorder redaction/concurrency, replay divergence,
+and seeded randomized realistic agent runs (record -> identical replay
+with zero live executions; one tweaked step -> divergence flagged at
+exactly that step). Every test runs against an
 isolated temp database (`tests/conftest.py` points
 `AGENTREPLAY_TRACE_DB` at pytest's `tmp_path`), so the suite never touches
 `data/traces.db`.
@@ -165,24 +241,25 @@ isolated temp database (`tests/conftest.py` points
 
 - **Milestone 1 (done):** append-only trace store — runs, events, hashing,
   clock virtualization, fork metadata.
-- **Milestone 2:** recorder middleware (wrap LLM/tool clients so runs are
-  captured automatically) + `ReplayToolClient` that replays a run from
-  step *N* with mocked tool outputs and flags the first divergent step by
-  payload hash.
-- **Milestone 3:** side-by-side path comparison (old vs. new) and a local
-  web dashboard for inspecting runs and forks.
+- **Milestone 2 (done):** recorder middleware + `ReplayToolClient` —
+  replay from step *N* with mocked tool outputs, prompt overrides,
+  divergence detection by payload hash, virtual clock, secret redaction,
+  and `compare_runs` side-by-side path comparison.
+- **Milestone 3:** local web dashboard for inspecting runs, forks, and
+  divergences.
 - **Later:** AgentGate integration examples, token/cost accounting per
   step, export/import of trace bundles.
 
 ## Known limitations
 
-- Milestone 1 records only what you explicitly append; automatic capture
-  arrives with the Milestone 2 recorder.
+- Recording is explicit middleware: calls that bypass the `Recorder`
+  (or `ReplayToolClient` in replay) are not captured.
 - SQLite is single-writer: WAL mode plus `busy_timeout` handles concurrent
   appenders on one machine, but this is a local-first tool, not a
   multi-host tracing backend.
-- Payloads are stored verbatim. Redaction of secrets inside payloads is
-  the recorder's job (Milestone 2); until then, don't record secrets.
+- Redaction is key-based (`api_key`, `password`, ...). A secret embedded
+  inside a free-text prompt string is stored as-is; don't put secrets in
+  prompts.
 
 ## Contributing
 

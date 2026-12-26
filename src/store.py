@@ -41,8 +41,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -106,9 +108,34 @@ _SCHEMA_STATEMENTS = (
 )
 
 
+def _validate_json_value(value: object, path: str = "payload") -> None:
+    """Reject values whose canonical JSON would not round-trip exactly.
+
+    Non-string dict keys are coerced by json.dumps ({1: "a"} and
+    {"1": "a"} would hash identically, hiding a real divergence), and
+    NaN/Infinity serialize to tokens that are not valid JSON. Both are
+    rejected so a stored hash always identifies one exact payload.
+    """
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError(
+                    f"{path} keys must be strings, got {type(key).__name__}"
+                )
+            _validate_json_value(item, f"{path}.{key}")
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _validate_json_value(item, f"{path}[{index}]")
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{path} must be a finite number, got {value!r}")
+
+
 def _canonical_json(payload: dict) -> str:
     """Canonical JSON encoding: the one true byte form of a payload."""
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    _validate_json_value(payload)
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
 
 
 def hash_payload(payload: dict) -> str:
@@ -168,10 +195,13 @@ class TraceStore:
         db_path = os.fspath(db_path)
         if not isinstance(db_path, str) or not db_path:
             raise ValueError("db_path must be a non-empty string")
+        if db_path != ":memory:":
+            db_path = str(Path(db_path).expanduser())
         self.db_path = db_path
         self._memory_conn: sqlite3.Connection | None = None
+        self._memory_lock = threading.Lock()
         if db_path != ":memory:":
-            parent = Path(db_path).expanduser().parent
+            parent = Path(db_path).parent
             if str(parent) not in ("", "."):
                 parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
@@ -180,13 +210,17 @@ class TraceStore:
 
     def _connect(self) -> sqlite3.Connection:
         if self.db_path == ":memory:":
-            if self._memory_conn is None:
-                self._memory_conn = self._new_connection()
-            return self._memory_conn
+            with self._memory_lock:
+                if self._memory_conn is None:
+                    self._memory_conn = self._new_connection()
+                return self._memory_conn
         return self._new_connection()
 
     def _new_connection(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(
+            self.db_path,
+            check_same_thread=self.db_path != ":memory:",
+        )
         conn.row_factory = sqlite3.Row
         # Exact PRAGMA order required by the spec, on every connection.
         conn.execute("PRAGMA busy_timeout = 5000;")
@@ -370,6 +404,8 @@ class TraceStore:
         if latency_ms is not None:
             if isinstance(latency_ms, bool) or not isinstance(latency_ms, (int, float)):
                 raise ValueError("latency_ms must be a number or None")
+            if not math.isfinite(latency_ms):
+                raise ValueError("latency_ms must be finite")
             if latency_ms < 0:
                 raise ValueError("latency_ms must be >= 0")
         timestamp = (

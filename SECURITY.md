@@ -11,9 +11,10 @@ sensitive by design.
   never share one outside the team that owns the agent.
 - Keep `AGENTREPLAY_TRACE_DB` on storage you control. There is no
   encryption at rest beyond what your filesystem provides.
-- Until the Milestone 2 recorder adds redaction, do not record payloads
-  containing credentials, tokens, or personal data you would not put in a
-  log file.
+- The recorder redacts secret-looking keys (`api_key`, `auth_token`,
+  `password`, `authorization`, ...) recursively before storage, by
+  default. Redaction is key-based only: a secret inside a free-text
+  prompt string is stored verbatim, so do not put credentials in prompts.
 
 ## Integrity guarantees
 
