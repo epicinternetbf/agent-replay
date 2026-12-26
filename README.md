@@ -5,7 +5,7 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Runtime dependencies: zero](https://img.shields.io/badge/runtime%20dependencies-zero-brightgreen)
-![Tests: 86 passing](https://img.shields.io/badge/tests-213%20passing-brightgreen)
+![Tests: 86 passing](https://img.shields.io/badge/tests-224%20passing-brightgreen)
 [![tests](https://github.com/epicinternetbf/agent-replay/actions/workflows/test.yml/badge.svg)](https://github.com/epicinternetbf/agent-replay/actions/workflows/test.yml)
 
 Traditional software logs let you snapshot a crash and replay it reliably.
@@ -25,10 +25,10 @@ firewall for AI agents: AgentGate decides whether a tool call may run,
 agent-replay records what happened so the run can be reproduced. AgentGate
 verdicts are a first-class event kind in the trace.
 
-> **Status: Milestone 2 — recorder + replay engine.** Record a run with
-> the `Recorder` middleware, replay it from any step with mocked tool
-> outputs, fork it with a tweaked prompt, and compare old vs new paths
-> side by side. The dashboard is next on the roadmap.
+> **Status: Milestone 3 — local dashboard.** Record a run with the
+> `Recorder` middleware, replay it from any step with mocked tool
+> outputs, fork it with a tweaked prompt, compare old vs new paths
+> side by side, and inspect everything in the local web dashboard.
 
 ## Why
 
@@ -189,6 +189,25 @@ Offline demo (no network, no keys):
 python demo/demo_replay.py
 ```
 
+## Dashboard (Milestone 3)
+
+```bash
+python -m src.dashboard --demo   # seed sample runs, then serve
+python -m src.dashboard          # serve your existing traces
+# open http://127.0.0.1:8765
+```
+
+Runs list with status badges and fork lineage, per-run timeline
+(kind, payload hash, latency, payload/response), and a side-by-side
+compare view with first-divergence highlighting. Read-only by design:
+loopback bind by default, Host-header allowlist against DNS
+rebinding, GET/HEAD only (405 otherwise), trace data rendered via
+`textContent` so payload HTML is inert, CSP/nosniff/frame-deny
+headers. `--host`, `--port` (or `AGENTREPLAY_DASHBOARD_PORT`), and
+`--db` are configurable; widening `--host` exposes sensitive traces,
+so think first. JSON API: `/api/health`, `/api/runs`,
+`/api/runs/<id>`, `/api/compare?a=<run>&b=<run>`.
+
 ### Configuration
 
 | Variable | Default | Meaning |
@@ -229,7 +248,7 @@ python -m pip install pytest
 python -m pytest -q
 ```
 
-213 tests cover schema, WAL mode, append-only triggers, hashing, fork
+224 tests cover schema, WAL mode, append-only triggers, hashing, fork
 metadata, ordering, recorder redaction/concurrency, replay divergence,
 and seeded randomized realistic agent runs (record -> identical replay
 with zero live executions; one tweaked step -> divergence flagged at
@@ -246,8 +265,8 @@ isolated temp database (`tests/conftest.py` points
   replay from step *N* with mocked tool outputs, prompt overrides,
   divergence detection by payload hash, virtual clock, secret redaction,
   and `compare_runs` side-by-side path comparison.
-- **Milestone 3:** local web dashboard for inspecting runs, forks, and
-  divergences.
+- **Milestone 3 (done):** local read-only web dashboard for inspecting
+  runs, forks, timelines, and side-by-side divergences.
 - **Later:** AgentGate integration examples, token/cost accounting per
   step, export/import of trace bundles.
 

@@ -372,30 +372,48 @@ class TraceStore:
         return dict(row) if row is not None else None
 
     def list_runs(
-        self, limit: int = 50, agent_id: str | None = None
+        self, limit: int = 50, agent_id: str | None = None,
+        offset: int = 0,
     ) -> list[dict]:
         """Return runs newest-first, optionally filtered by agent_id."""
         if isinstance(limit, bool) or not isinstance(limit, int):
             raise ValueError("limit must be an integer")
         if limit < 0:
             raise ValueError("limit must be >= 0")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError("offset must be an integer >= 0")
         conn = self._connect()
         try:
             if agent_id is None:
                 rows = conn.execute(
                     "SELECT run_id, agent_id, parent_run_id, fork_from_step, "
                     "status, started_at, ended_at FROM runs "
-                    "ORDER BY started_at DESC, rowid DESC LIMIT ?",
-                    (limit,),
+                    "ORDER BY started_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                    (limit, offset),
                 ).fetchall()
             else:
                 rows = conn.execute(
                     "SELECT run_id, agent_id, parent_run_id, fork_from_step, "
                     "status, started_at, ended_at FROM runs "
                     "WHERE agent_id = ? "
-                    "ORDER BY started_at DESC, rowid DESC LIMIT ?",
-                    (agent_id, limit),
+                    "ORDER BY started_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                    (agent_id, limit, offset),
                 ).fetchall()
+        finally:
+            self._release(conn)
+        return [dict(row) for row in rows]
+
+    def list_children(self, parent_run_id: str) -> list[dict]:
+        """Return direct forks of a run, newest first."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT run_id, agent_id, parent_run_id, fork_from_step, "
+                "status, started_at, ended_at FROM runs "
+                "WHERE parent_run_id = ? "
+                "ORDER BY started_at DESC, rowid DESC",
+                (parent_run_id,),
+            ).fetchall()
         finally:
             self._release(conn)
         return [dict(row) for row in rows]
