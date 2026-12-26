@@ -5,7 +5,7 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Runtime dependencies: zero](https://img.shields.io/badge/runtime%20dependencies-zero-brightgreen)
-![Tests: 86 passing](https://img.shields.io/badge/tests-163%20passing-brightgreen)
+![Tests: 86 passing](https://img.shields.io/badge/tests-213%20passing-brightgreen)
 [![tests](https://github.com/epicinternetbf/agent-replay/actions/workflows/test.yml/badge.svg)](https://github.com/epicinternetbf/agent-replay/actions/workflows/test.yml)
 
 Traditional software logs let you snapshot a crash and replay it reliably.
@@ -80,6 +80,7 @@ No installation needed for the library itself. Clone and use it:
 ```bash
 git clone https://github.com/epicinternetbf/agent-replay.git
 cd agent-replay
+python -m pip install .   # optional; or run from the project root
 ```
 
 ```python
@@ -228,7 +229,7 @@ python -m pip install pytest
 python -m pytest -q
 ```
 
-163 tests cover schema, WAL mode, append-only triggers, hashing, fork
+213 tests cover schema, WAL mode, append-only triggers, hashing, fork
 metadata, ordering, recorder redaction/concurrency, replay divergence,
 and seeded randomized realistic agent runs (record -> identical replay
 with zero live executions; one tweaked step -> divergence flagged at
@@ -257,9 +258,20 @@ isolated temp database (`tests/conftest.py` points
 - SQLite is single-writer: WAL mode plus `busy_timeout` handles concurrent
   appenders on one machine, but this is a local-first tool, not a
   multi-host tracing backend.
-- Redaction is key-based (`api_key`, `password`, ...). A secret embedded
-  inside a free-text prompt string is stored as-is; don't put secrets in
-  prompts.
+- Redaction is key-based (`api_key`, `accessToken`, `x-api-key`,
+  `password`, ...) plus secret-shaped substrings in free text
+  (`sk-...`, `Bearer ...`, `api_key=...`), including exception
+  messages. It is not a guarantee: a secret in an unrecognized shape
+  can still be stored. Because redacted values hash identically,
+  replay cannot detect a credential change — a deliberate privacy
+  trade-off. Payloads over 1 MB (configurable) are stored truncated
+  with a size/preview marker, with the same blind spot.
+- Finished runs are locked: appends and status changes after
+  `finish_run` raise; re-finishing with the same status is a no-op.
+- Recording is fail-open by default: a storage failure is collected in
+  `Recorder.record_errors` instead of breaking the agent
+  (`fail_open=False` for strict recording). Cost is roughly 0.75 ms
+  per recorded/replayed step on a typical laptop.
 
 ## Contributing
 

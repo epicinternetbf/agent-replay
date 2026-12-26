@@ -146,7 +146,8 @@ def test_response_override_forces_response(store):
             "run_sql", {"sql": "SELECT * FROM users"}) == {"row_count": 1000}
         client.llm_call({"model": "m", "prompt": "write summary"})
         client.clock()
-    assert client.identical  # payload matched; only response forced
+    # Payload matched but the forced response differs: a divergence.
+    assert [d.reason for d in client.divergences] == ["response_mismatch"]
 
 
 def test_clock_is_virtualized(store):
@@ -380,3 +381,63 @@ def test_mock_callable_error_recorded_and_reraised(store):
     assert store.get_run(client.run_id)["status"] == "failed"
     event = store.get_event(client.run_id, 3)
     assert event["response_json"]["error"]["type"] == "KeyError"
+
+
+def test_genuine_result_marker_dict_not_unwrapped(store):
+    with Recorder(store, agent_id="a") as rec:
+        rec.tool_call("t", {}, lambda: {"__result__": "genuine"})
+    client = ReplayToolClient(store, rec.run_id)
+    with client:
+        assert client.tool_call("t", {}) == {"__result__": "genuine"}
+    assert client.identical
+
+
+def test_response_override_is_a_divergence(store):
+    parent_id, _, _ = record_sample(store)
+    client = ReplayToolClient(
+        store, parent_id, response_overrides={3: {"row_count": 1000}})
+    with client:
+        client.clock()
+        client.llm_call({"model": "m", "prompt": "summarize users"})
+        client.agentgate_verdict(
+            {"tool": "run_sql", "args": {"sql": "SELECT * FROM users"}},
+            {"verdict": "ALLOW"})
+        client.tool_call("run_sql", {"sql": "SELECT * FROM users"})
+        client.llm_call({"model": "m", "prompt": "write summary"})
+        client.clock()
+    assert [d.reason for d in client.divergences] == ["response_mismatch"]
+    assert store.get_run(client.run_id)["status"] == "diverged"
+
+
+def test_fork_at_gap_step_and_compare_unknown(store):
+    gap = store.create_run(agent_id="gap")
+    store.append_event(gap, 0, "llm_call", {"p": 0}, response={"r": 0})
+    store.append_event(gap, 5, "llm_call", {"p": 5}, response={"r": 5})
+    store.finish_run(gap)
+    client = ReplayToolClient(store, gap, fork_from_step=5)
+    with client:
+        client.llm_call({"p": 5})
+    assert client.identical
+    with pytest.raises(ReplayError):
+        compare_runs(store, "ghost1", "ghost2")
+
+
+def test_replay_running_parent_rejected(store):
+    parent = store.create_run(agent_id="running")
+    store.append_event(parent, 0, "llm_call", {"p": 1}, response={"r": 1})
+    with pytest.raises(ReplayError):
+        ReplayToolClient(store, parent)
+    client = ReplayToolClient(store, parent, allow_running_parent=True)
+    client.finish(status="failed")
+
+
+def test_strict_divergence_step_is_recorded(store):
+    parent_id, _, _ = record_sample(store)
+    client = ReplayToolClient(store, parent_id, strict=True)
+    with pytest.raises(ReplayError):
+        with client:
+            client.clock()
+            client.llm_call({"model": "m", "prompt": "different"})
+    events = store.get_events(client.run_id)
+    assert len(events) == 2
+    assert events[1]["payload_json"]["prompt"] == "different"

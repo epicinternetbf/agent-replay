@@ -11,10 +11,13 @@ sensitive by design.
   never share one outside the team that owns the agent.
 - Keep `AGENTREPLAY_TRACE_DB` on storage you control. There is no
   encryption at rest beyond what your filesystem provides.
-- The recorder redacts secret-looking keys (`api_key`, `auth_token`,
-  `password`, `authorization`, ...) recursively before storage, by
-  default. Redaction is key-based only: a secret inside a free-text
-  prompt string is stored verbatim, so do not put credentials in prompts.
+- The recorder redacts secret-looking keys (`api_key`, `accessToken`,
+  `x-api-key`, `password`, `authorization`, `cookie`, ...) recursively
+  before storage, by default, and scrubs secret-shaped substrings
+  (`sk-...`, `Bearer ...`, `api_key=...`) from free text including
+  exception messages. Redaction is best-effort, not a guarantee: do
+  not put credentials in prompts. The trace DB is created with
+  owner-only permissions (0600) where the platform supports it.
 
 ## Integrity guarantees
 

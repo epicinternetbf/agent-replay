@@ -84,7 +84,8 @@ def test_non_json_values_made_safe(store):
     assert args["blob"] == {"__bytes_hex__": "0102"}
     assert args["tags"] == ["a", "b"]
     assert args["ratio"] == {"__float__": "nan"}
-    assert event["response_json"] == {"__result__": [1, "two", None]}
+    assert event["response_json"] == {"__result__": [1, "two", None],
+                                      "__agentreplay_wrapped__": True}
 
 
 def test_json_safe_and_redact_helpers():
@@ -173,3 +174,129 @@ def test_payload_mutation_by_callable_not_recorded(store):
         rec.llm_call(payload, mutating)
     assert store.get_event(rec.run_id, 0)["payload_json"] == {
         "prompt": "original"}
+
+
+@pytest.mark.parametrize("key", [
+    "accessToken", "refreshToken", "authToken", "privateKey", "secretKey",
+    "clientSecret", "x-api-key", "api key", "pwd", "bearer", "cookie",
+    "set-cookie", "sessionId", "otp", "credit_card", "card_number", "ssn",
+])
+def test_camelcase_and_header_secret_keys_redacted(key):
+    assert redact_payload({key: "SECRETVAL"})[key] == REDACTED
+
+
+def test_secret_in_exception_message_and_prompt_scrubbed(store, trace_db_path):
+    with Recorder(store, agent_id="a") as rec:
+        rec.llm_call({"prompt": "use key sk-live-888 please"},
+                     lambda: {"ok": True})
+        with pytest.raises(RuntimeError):
+            rec.tool_call("t", {}, lambda: (_ for _ in ()).throw(
+                RuntimeError("auth failed for sk-live-999 Bearer abcdefgh123")))
+    raw = Path(trace_db_path).read_bytes()
+    assert b"sk-live-888" not in raw and b"sk-live-999" not in raw
+    assert b"abcdefgh123" not in raw
+
+
+def test_finish_waits_for_inflight_call(store):
+    import threading
+    rec = Recorder(store, agent_id="a")
+    started, release = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        release.wait(5)
+        return {"ok": True}
+
+    t = threading.Thread(target=lambda: rec.tool_call("t", {}, slow))
+    t.start()
+    started.wait(5)
+    finisher = threading.Thread(target=rec.finish)
+    finisher.start()
+    finisher.join(timeout=0.3)
+    assert finisher.is_alive()  # blocked until the step records
+    release.set()
+    t.join()
+    finisher.join()
+    assert len(store.get_events(rec.run_id)) == 1
+    assert store.get_run(rec.run_id)["status"] == "completed"
+
+
+def test_recording_failure_fail_open_by_default(store):
+    rec = Recorder(store, agent_id="a")
+    store.append_event(rec.run_id, 0, "clock", {"now": "x"})  # collide step 0
+    assert rec.tool_call("t", {}, lambda: {"real": "result"}) == {"real": "result"}
+    assert len(rec.record_errors) == 1
+    rec.finish()
+
+
+def test_recording_failure_strict_when_fail_open_false(store):
+    rec = Recorder(store, agent_id="a", fail_open=False)
+    store.append_event(rec.run_id, 0, "clock", {"now": "x"})
+    with pytest.raises(Exception):
+        rec.tool_call("t", {}, lambda: {"real": "result"})
+
+
+def test_oversized_payload_truncated(store):
+    with Recorder(store, agent_id="a", max_payload_bytes=200) as rec:
+        rec.llm_call({"prompt": "x" * 5000}, lambda: {"ok": True})
+    payload = store.get_event(rec.run_id, 0)["payload_json"]
+    assert payload["__truncated__"] is True
+    assert payload["original_bytes"] > 5000
+
+
+@pytest.mark.parametrize("key", [
+    "aPi_KeY", "password123", "mysecret", "token2", "auth2", "apikey2",
+    "db_pass", "passphrase", "encryption_key", "signing_key", "master_key",
+    "ssh_key", "gpg_key", "jwt",
+])
+def test_secret_key_neighbour_variants_redacted(key):
+    assert redact_payload({key: "SECRETVAL"})[key] == REDACTED
+
+
+def test_secret_formats_scrubbed_from_text(store, trace_db_path):
+    samples = [
+        "ghp_1234567890abcdefghijklmnopqrstuv",
+        "AKIAIOSFODNN7EXAMPLE",
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.signaturepart",
+        "-----BEGIN PRIVATE KEY----- MIIabc123",
+        "Authorization: Basic dXNlcjpwYXNz",
+    ]
+    with Recorder(store, agent_id="sk-live-agentid123") as rec:
+        for sample in samples:
+            rec.llm_call({"prompt": sample}, lambda: {"ok": True})
+    raw = Path(trace_db_path).read_bytes()
+    for sample in samples:
+        assert sample.split()[-1].encode()[:20] not in raw
+    assert b"sk-live-agentid123" not in raw
+
+
+def test_finish_inside_wrapped_callable_raises(store):
+    rec = Recorder(store, agent_id="a")
+
+    def bad():
+        rec.finish()
+        return {"ok": True}
+
+    with pytest.raises(RuntimeError):
+        rec.tool_call("t", {}, bad)
+    rec.finish(status="failed")
+    assert len(store.get_events(rec.run_id)) == 1  # error step recorded
+
+
+def test_fail_open_loss_marks_run_failed(store):
+    rec = Recorder(store, agent_id="a")
+    store.append_event(rec.run_id, 0, "clock", {"now": "x"})
+    rec.tool_call("t", {}, lambda: {"ok": True})  # collides, swallowed
+    rec.finish()
+    assert store.get_run(rec.run_id)["status"] == "failed"
+
+
+def test_truncated_payload_hash_detects_divergence(store):
+    from src.replay import replay_run
+    with Recorder(store, agent_id="a", max_payload_bytes=200) as rec:
+        rec.llm_call({"prompt": "x" * 5000 + "AAAA"}, lambda: {"ok": 1})
+    result = replay_run(
+        store, rec.run_id,
+        lambda c: c.llm_call({"prompt": "x" * 5000 + "BBBB"}),
+        max_payload_bytes=200)
+    assert not result.identical

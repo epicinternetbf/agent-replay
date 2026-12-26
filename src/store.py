@@ -199,12 +199,28 @@ class TraceStore:
             db_path = str(Path(db_path).expanduser())
         self.db_path = db_path
         self._memory_conn: sqlite3.Connection | None = None
-        self._memory_lock = threading.Lock()
+        self._memory_lock = threading.RLock()
         if db_path != ":memory:":
             parent = Path(db_path).parent
             if str(parent) not in ("", "."):
                 parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+        self._restrict_permissions()
+
+    def _restrict_permissions(self) -> None:
+        """Best-effort 0600 on the DB and its WAL sidecars.
+
+        Traces contain full agent payloads; they should not be
+        group/world-readable just because of the process umask.
+        No-op for :memory: and on platforms without POSIX modes.
+        """
+        if self.db_path == ":memory:":
+            return
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                os.chmod(self.db_path + suffix, 0o600)
+            except OSError:
+                pass
 
     # -- connection handling -------------------------------------------------
 
@@ -295,12 +311,22 @@ class TraceStore:
         return new_run_id
 
     def finish_run(self, run_id: str, status: str = "completed") -> None:
+        # Serialize :memory: writes: one shared connection cannot run
+        # concurrent BEGIN IMMEDIATE transactions.
+        if self.db_path == ":memory:":
+            with self._memory_lock:
+                return self._finish_run(run_id, status)
+        return self._finish_run(run_id, status)
+
+    def _finish_run(self, run_id: str, status: str = "completed") -> None:
         """Set a run's final status and stamp ``ended_at`` (UTC).
 
         Valid statuses: ``running``, ``completed``, ``failed``,
         ``diverged``. Anything else raises ``ValueError``, as does a
-        ``run_id`` that does not exist. Passing ``running`` reopens
-        the run and clears ``ended_at``.
+        ``run_id`` that does not exist. A finished run is locked:
+        re-finishing with the same status is an idempotent no-op, but
+        changing a finished run's status (including reopening it as
+        ``running``) raises ``ValueError``.
         """
         if status not in VALID_STATUSES:
             raise ValueError(
@@ -309,13 +335,26 @@ class TraceStore:
         ended_at = None if status == "running" else _utc_now_iso()
         conn = self._connect()
         try:
-            cursor = conn.execute(
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT status FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                raise ValueError(f"run not found: {run_id!r}")
+            current = row[0]
+            if current != "running":
+                conn.rollback()
+                if current == status:
+                    return
+                raise ValueError(
+                    f"run {run_id!r} is already finished with status "
+                    f"{current!r}; finished runs are locked")
+            conn.execute(
                 "UPDATE runs SET status = ?, ended_at = ? WHERE run_id = ?",
                 (status, ended_at, run_id),
             )
             conn.commit()
-            if cursor.rowcount == 0:
-                raise ValueError(f"run not found: {run_id!r}")
         finally:
             self._release(conn)
 
@@ -373,6 +412,25 @@ class TraceStore:
         latency_ms: float | None = None,
         recorded_timestamp: str | None = None,
     ) -> str:
+        if self.db_path == ":memory:":
+            with self._memory_lock:
+                return self._append_event(
+                    run_id, step_index, kind, payload, response,
+                    latency_ms, recorded_timestamp)
+        return self._append_event(
+            run_id, step_index, kind, payload, response,
+            latency_ms, recorded_timestamp)
+
+    def _append_event(
+        self,
+        run_id: str,
+        step_index: int,
+        kind: str,
+        payload: dict,
+        response: dict | None = None,
+        latency_ms: float | None = None,
+        recorded_timestamp: str | None = None,
+    ) -> str:
         """Append one event to a run and return its event_id.
 
         ``kind`` must be one of ``llm_call``, ``tool_call``,
@@ -416,6 +474,19 @@ class TraceStore:
         event_id = str(uuid.uuid4())
         conn = self._connect()
         try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT status FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                raise sqlite3.IntegrityError(
+                    f"run not found: {run_id!r}")
+            if row[0] != "running":
+                conn.rollback()
+                raise ValueError(
+                    f"run {run_id!r} is finished with status "
+                    f"{row[0]!r}; finished runs are locked")
             conn.execute(
                 "INSERT INTO events "
                 "(event_id, run_id, step_index, kind, payload_json, "
@@ -434,6 +505,9 @@ class TraceStore:
                 ),
             )
             conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
         finally:
             self._release(conn)
         return event_id
@@ -443,8 +517,10 @@ class TraceStore:
 
         ``payload_json`` and ``response_json`` are parsed back into
         Python dicts (``response_json`` is None when no response was
-        recorded). An unknown run_id returns an empty list.
+        recorded). An unknown run_id raises ``ValueError``.
         """
+        if self.get_run(run_id) is None:
+            raise ValueError(f"run not found: {run_id!r}")
         conn = self._connect()
         try:
             rows = conn.execute(

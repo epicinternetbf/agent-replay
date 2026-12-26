@@ -420,8 +420,9 @@ class TestEvents:
         assert store.get_event(run_id, 99) is None
         assert store.get_event("no-such-run", 0) is None
 
-    def test_get_events_unknown_run_is_empty_list(self, store):
-        assert store.get_events("no-such-run") == []
+    def test_get_events_unknown_run_raises(self, store):
+        with pytest.raises(ValueError):
+            store.get_events("no-such-run")
 
     def test_agentgate_verdict_event(self, store, run_id):
         # The pairing with AgentGate: its verdict is a first-class event.
@@ -647,3 +648,55 @@ class TestCanonicalStrictness:
             event = store.get_event(run_id, step)
             assert event["payload_json"] == payload
             assert event["payload_sha256"] == hash_payload(payload)
+
+
+class TestFinishedRunLocking:
+    def test_append_to_finished_run_raises(self, store, run_id):
+        store.finish_run(run_id)
+        with pytest.raises(ValueError):
+            store.append_event(run_id, 0, "clock", {"now": "x"})
+
+    def test_refinish_same_status_idempotent(self, store, run_id):
+        store.finish_run(run_id, status="completed")
+        ended = store.get_run(run_id)["ended_at"]
+        store.finish_run(run_id, status="completed")
+        assert store.get_run(run_id)["ended_at"] == ended
+
+    def test_refinish_different_status_and_reopen_raise(self, store, run_id):
+        store.finish_run(run_id, status="completed")
+        with pytest.raises(ValueError):
+            store.finish_run(run_id, status="failed")
+        with pytest.raises(ValueError):
+            store.finish_run(run_id, status="running")
+        assert store.get_run(run_id)["status"] == "completed"
+
+    def test_db_file_owner_only(self, store, trace_db_path):
+        import os
+        import stat
+        mode = stat.S_IMODE(os.stat(trace_db_path).st_mode)
+        assert mode & 0o077 == 0
+
+
+class TestMemoryConcurrency:
+    def test_memory_store_concurrent_appends(self):
+        import threading
+        mem = TraceStore(":memory:")
+        run = mem.create_run("m")
+        errors = []
+
+        def worker(n):
+            for i in range(25):
+                try:
+                    mem.append_event(run, n * 25 + i, "tool_call",
+                                     {"n": n, "i": i})
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(n,))
+                   for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert errors == []
+        assert len(mem.get_events(run)) == 100

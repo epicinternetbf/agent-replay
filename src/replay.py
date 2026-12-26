@@ -53,7 +53,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
 
-from src.recorder import _prepare, _unwrap
+from src.recorder import _cap, _prepare, _unwrap
 from src.store import TraceStore, hash_payload
 
 __all__ = [
@@ -108,6 +108,9 @@ def compare_runs(store: TraceStore, original_run_id: str,
     Steps present in only one run have None on the other side and
     ``match=False``.
     """
+    for run_id in (original_run_id, replay_run_id):
+        if store.get_run(run_id) is None:
+            raise ReplayError(f"run not found: {run_id!r}")
     original = {e["step_index"]: e for e in store.get_events(original_run_id)}
     replay = {e["step_index"]: e for e in store.get_events(replay_run_id)}
     rows = []
@@ -166,10 +169,16 @@ class ReplayToolClient:
         response_overrides: dict[int, dict] | None = None,
         strict: bool = False,
         redact: bool = True,
+        allow_running_parent: bool = False,
+        max_payload_bytes: int | None = 1_000_000,
     ) -> None:
         parent = store.get_run(parent_run_id)
         if parent is None:
             raise ReplayError(f"parent run not found: {parent_run_id!r}")
+        if parent["status"] == "running" and not allow_running_parent:
+            raise ReplayError(
+                f"parent run {parent_run_id!r} is still running; finish "
+                f"it before replaying, or pass allow_running_parent=True")
         if isinstance(fork_from_step, bool) or not isinstance(fork_from_step, int):
             raise ReplayError("fork_from_step must be an integer")
         if fork_from_step < 0:
@@ -182,11 +191,14 @@ class ReplayToolClient:
         self.response_overrides = response_overrides or {}
         self.strict = strict
         self.redact = redact
+        self.max_payload_bytes = max_payload_bytes
         self._original = store.get_events(parent_run_id)
-        if fork_from_step > len(self._original):
+        self._max_original_step = max(
+            (e["step_index"] for e in self._original), default=-1)
+        if fork_from_step > self._max_original_step + 1:
             raise ReplayError(
                 f"fork_from_step {fork_from_step} is past the parent "
-                f"run's {len(self._original)} recorded steps")
+                f"run's last recorded step {self._max_original_step}")
         self.run_id = store.create_run(
             agent_id=agent_id or parent["agent_id"],
             parent_run_id=parent_run_id,
@@ -237,12 +249,12 @@ class ReplayToolClient:
             return run["status"] if run else "completed"
         self._finished = True
         if status is None:
-            if self._step < len(self._original):
+            if self._step <= self._max_original_step:
                 self.divergences.append(Divergence(
                     step_index=self._step, kind="*",
                     reason="missing_steps",
                     expected_payload={
-                        "original_steps": len(self._original),
+                        "original_last_step": self._max_original_step,
                         "replay_steps": self._step,
                     },
                 ))
@@ -294,7 +306,8 @@ class ReplayToolClient:
         step = self._step
         if step in self.prompt_overrides:
             payload = self.prompt_overrides[step]
-        prepared = _prepare(payload, self.redact)
+        prepared = _cap(_prepare(payload, self.redact),
+                        self.max_payload_bytes)
         actual_hash = hash_payload(prepared)
         original = self._original_at(step)
 
@@ -320,7 +333,7 @@ class ReplayToolClient:
 
         # Decide the response: override > recorded mock on match >
         # explicit tool mock > live callable > recorded fallback.
-        latency_ms: float | None = 0.0
+        latency_ms: float | None = None if kind == "clock" else 0.0
         if step in self.response_overrides:
             response = self.response_overrides[step]
         elif matched and original["response_json"] is not None:
@@ -357,6 +370,11 @@ class ReplayToolClient:
             latency_ms = (time.perf_counter() - started) * 1000.0
         elif original is not None and original["response_json"] is not None:
             if self.strict and not matched:
+                # Record the offending step before aborting, so the
+                # child run shows exactly where strict replay stopped.
+                self._append(step, kind, prepared,
+                             original["response_json"], latency_ms, original)
+                self._step += 1
                 raise ReplayError(
                     f"step {step} diverged and strict mode has no mock "
                     f"or live callable for kind {kind!r}")
@@ -368,6 +386,21 @@ class ReplayToolClient:
                 f"step {step} ({kind}) has no recorded response, mock, "
                 f"or live callable to replay with")
 
+        if matched and original is not None and (
+                step in self.response_overrides
+                or (tool_name is not None and tool_name in self.mock_tools)):
+            # Payload matched but an override/mock replaced the
+            # response: that is a divergence too, not an identical run.
+            prepared_response = None if response is None else _cap(
+                _prepare(response, self.redact), self.max_payload_bytes)
+            if prepared_response != original["response_json"]:
+                self.divergences.append(Divergence(
+                    step_index=step, kind=kind, reason="response_mismatch",
+                    expected_hash=original["payload_sha256"],
+                    actual_hash=actual_hash,
+                    expected_payload=original["response_json"],
+                    actual_payload=prepared_response,
+                ))
         self._append(step, kind, prepared, response, latency_ms, original)
         self._step += 1
         # Hand back the same shape the agent received live: a recorded
@@ -380,7 +413,8 @@ class ReplayToolClient:
         self.store.append_event(
             self.run_id, step, kind,
             payload=prepared_payload,
-            response=None if response is None else _prepare(response, self.redact),
+            response=None if response is None else _cap(
+                _prepare(response, self.redact), self.max_payload_bytes),
             latency_ms=latency_ms,
             # Clock virtualization: the replayed step carries the
             # timestamp the original step saw.
